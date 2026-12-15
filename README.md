@@ -10,6 +10,14 @@ Files are converted locally in the browser; this site does not upload them.
 The LibreOffice WebAssembly engine is large (roughly 240 MB) and downloads the
 first time a visitor converts a file. Browsers cache the runtime after download.
 
+Paste XLSX base64 into the input or choose a local `.xlsx` file. The converted
+PDF base64 appears in the output box and can be downloaded from the page.
+
+The page exposes its controls and helpers through `window.xlsxToPdf`, including
+`window.xlsxToPdf.convert(base64)`, `base64ToBytes`, `bytesToBase64`,
+`downloadPdf`, and the `elements` object. The main helpers and controls are also
+available as direct `window` properties.
+
 ## Run locally
 
 Requires Node.js 22 or newer.

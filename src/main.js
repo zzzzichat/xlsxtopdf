@@ -1,164 +1,226 @@
 import { createWasmPaths, WorkerBrowserConverter } from "@matbee/libreoffice-converter/browser";
 import "./style.css";
 
+const xlsxBase64Input = document.querySelector("#xlsx-base64");
 const fileInput = document.querySelector("#file-input");
-const dropArea = document.querySelector("#drop-area");
-const dropTitle = document.querySelector("#drop-title");
-const dropHint = document.querySelector("#drop-hint");
-const selectedFile = document.querySelector("#selected-file");
-const fileName = document.querySelector("#file-name");
-const fileSize = document.querySelector("#file-size");
+const pdfBase64Output = document.querySelector("#pdf-base64");
 const convertButton = document.querySelector("#convert-button");
-const removeFileButton = document.querySelector("#remove-file");
-const progressTrack = document.querySelector("#progress-track");
-const progress = document.querySelector("#progress");
-const statusMessage = document.querySelector("#status-message");
+const downloadButton = document.querySelector("#download-button");
+const status = document.querySelector("#status");
 
-let fileToConvert = null;
 let converter = null;
 let busy = false;
 
-function setStatus(message, kind = "") {
-  statusMessage.textContent = message;
-  statusMessage.className = `status-message${kind ? ` ${kind}` : ""}`;
-}
-
-function formatBytes(bytes) {
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function chooseFile(file) {
-  if (!file) return;
-  if (!/\.xlsx$/i.test(file.name)) {
-    fileInput.value = "";
-    setStatus("Please choose an .xlsx workbook.", "error");
-    return;
-  }
-  if (file.size === 0) {
-    fileInput.value = "";
-    setStatus("That file is empty. Choose another workbook.", "error");
-    return;
+function base64ToBytes(value) {
+  const base64 = value.replace(/^data:[^,]*;base64,/i, "").replace(/\s/g, "");
+  if (!base64 || !/^[\da-z+/]*={0,2}$/i.test(base64) || base64.length % 4 === 1) {
+    throw new Error("Enter valid XLSX base64 data.");
   }
 
-  fileToConvert = file;
-  selectedFile.hidden = false;
-  dropArea.classList.add("has-file");
-  dropTitle.textContent = "File ready to convert";
-  dropHint.textContent = "Choose a different file";
-  fileName.textContent = file.name;
-  fileSize.textContent = formatBytes(file.size);
-  convertButton.disabled = busy;
-  progressTrack.hidden = true;
-  setStatus("Ready when you are.");
+  let binary;
+  try {
+    binary = atob(base64);
+  } catch {
+    throw new Error("Enter valid XLSX base64 data.");
+  }
+
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-function clearFile() {
-  if (busy) return;
-  fileToConvert = null;
-  fileInput.value = "";
-  selectedFile.hidden = true;
-  dropArea.classList.remove("has-file");
-  dropTitle.textContent = "Drop your Excel file here";
-  dropHint.innerHTML = 'or <span>browse files</span>';
-  convertButton.disabled = true;
-  progressTrack.hidden = true;
-  setStatus("Choose an .xlsx file to get started.");
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function updateStatus(message, kind = "") {
+  status.textContent = message;
+  status.dataset.kind = kind;
 }
 
 function updateProgress(info) {
-  progressTrack.hidden = false;
-  progress.value = info.percent ?? 0;
-  setStatus(info.message || "Preparing converter…");
+  updateStatus(info.message || "Preparing converter…");
 }
 
-async function convertFile() {
-  if (!fileToConvert || busy) return;
-
+async function ensureConverter() {
   if (!window.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") {
-    setStatus("The browser security setup is not ready. Reload the page, then try again.", "error");
-    return;
+    throw new Error("Browser security setup is not ready. Reload the page and try again.");
+  }
+  if (converter) return converter;
+
+  converter = new WorkerBrowserConverter({
+    ...createWasmPaths(`${import.meta.env.BASE_URL}wasm/`),
+    browserWorkerJs: `${import.meta.env.BASE_URL}browser.worker.js`,
+    onProgress: updateProgress,
+    onError: (error) => console.error("LibreOffice engine error:", error),
+  });
+
+  let initializationTimeout;
+  try {
+    await Promise.race([
+      converter.initialize(),
+      new Promise((_, reject) => {
+        initializationTimeout = window.setTimeout(
+          () => reject(new Error("The converter engine took too long to load. Reload the page and try again.")),
+          12 * 60 * 1000,
+        );
+      }),
+    ]);
+  } catch (error) {
+    await converter.destroy().catch(() => {});
+    converter = null;
+    throw error;
+  } finally {
+    window.clearTimeout(initializationTimeout);
+  }
+
+  return converter;
+}
+
+async function convertXlsxToPdf(value = xlsxBase64Input.value) {
+  if (busy) throw new Error("A conversion is already in progress.");
+
+  let inputBytes;
+  try {
+    inputBytes = base64ToBytes(value);
+  } catch (error) {
+    updateStatus(error.message, "error");
+    throw error;
   }
 
   busy = true;
   convertButton.disabled = true;
-  removeFileButton.disabled = true;
-  fileInput.disabled = true;
-  progressTrack.hidden = false;
-  progress.value = 0;
-  setStatus("Starting the converter…");
+  downloadButton.disabled = true;
+  updateStatus("Starting the converter…");
 
-  let initializationTimeout;
   try {
-    if (!converter) {
-      converter = new WorkerBrowserConverter({
-        ...createWasmPaths(`${import.meta.env.BASE_URL}wasm/`),
-        browserWorkerJs: `${import.meta.env.BASE_URL}browser.worker.js`,
-        onProgress: updateProgress,
-        onError: (error) => console.error("LibreOffice engine error:", error),
-      });
-      await Promise.race([
-        converter.initialize(),
-        new Promise((_, reject) => {
-          initializationTimeout = window.setTimeout(
-            () => reject(new Error("The converter engine took too long to load. Reload the page and try again.")),
-            12 * 60 * 1000,
-          );
-        }),
-      ]);
-    }
-
-    setStatus(`Converting ${fileToConvert.name}…`);
-    const bytes = new Uint8Array(await fileToConvert.arrayBuffer());
-    const result = await converter.convert(
-      bytes,
+    const activeConverter = await ensureConverter();
+    updateStatus("Converting workbook…");
+    const result = await activeConverter.convert(
+      inputBytes,
       { outputFormat: "pdf", inputFormat: "xlsx" },
-      fileToConvert.name,
+      "workbook.xlsx",
     );
-    const url = URL.createObjectURL(new Blob([result.data], { type: result.mimeType }));
-    const download = document.createElement("a");
-    download.href = url;
-    download.download = result.filename;
-    document.body.append(download);
-    download.click();
-    download.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    progress.value = 100;
-    setStatus(`Done — ${result.filename} has been downloaded.`, "success");
+    const pdfBase64 = bytesToBase64(result.data);
+    pdfBase64Output.value = pdfBase64;
+    downloadButton.disabled = false;
+    updateStatus("Conversion complete.");
+    return pdfBase64;
   } catch (error) {
     console.error("XLSX to PDF conversion failed:", error);
     if (converter) {
       await converter.destroy().catch(() => {});
       converter = null;
     }
-    setStatus(error instanceof Error ? `Conversion failed: ${error.message}` : "Conversion failed. Please try again.", "error");
+    updateStatus(error instanceof Error ? `Conversion failed: ${error.message}` : "Conversion failed.", "error");
+    throw error;
   } finally {
-    window.clearTimeout(initializationTimeout);
     busy = false;
-    convertButton.disabled = !fileToConvert;
-    removeFileButton.disabled = false;
-    fileInput.disabled = false;
+    convertButton.disabled = false;
   }
 }
 
-fileInput.addEventListener("change", (event) => chooseFile(event.target.files?.[0]));
-convertButton.addEventListener("click", convertFile);
-removeFileButton.addEventListener("click", clearFile);
+function downloadPdf() {
+  const pdfBase64 = pdfBase64Output.value;
+  if (!pdfBase64) throw new Error("Convert an XLSX workbook before downloading.");
 
-for (const eventName of ["dragenter", "dragover"]) {
-  dropArea.addEventListener(eventName, (event) => {
-    event.preventDefault();
-    if (!busy) dropArea.classList.add("dragging");
-  });
+  const bytes = base64ToBytes(pdfBase64);
+  const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "workbook.pdf";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
-for (const eventName of ["dragleave", "drop"]) {
-  dropArea.addEventListener(eventName, (event) => {
-    event.preventDefault();
-    dropArea.classList.remove("dragging");
-  });
-}
-dropArea.addEventListener("drop", (event) => {
-  if (!busy) chooseFile(event.dataTransfer?.files?.[0]);
+
+fileInput.addEventListener("change", async () => {
+  const file = fileInput.files?.[0];
+  if (!file) return;
+  if (!/\.xlsx$/i.test(file.name)) {
+    fileInput.value = "";
+    updateStatus("Please choose an .xlsx workbook.", "error");
+    return;
+  }
+  if (file.size === 0) {
+    fileInput.value = "";
+    updateStatus("That file is empty. Choose another workbook.", "error");
+    return;
+  }
+
+  try {
+    xlsxBase64Input.value = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+    pdfBase64Output.value = "";
+    downloadButton.disabled = true;
+    updateStatus(`${file.name} loaded as base64.`);
+  } catch (error) {
+    updateStatus(error instanceof Error ? `Unable to read file: ${error.message}` : "Unable to read file.", "error");
+  }
+});
+
+xlsxBase64Input.addEventListener("input", () => {
+  pdfBase64Output.value = "";
+  downloadButton.disabled = true;
+});
+
+convertButton.addEventListener("click", () => {
+  convertXlsxToPdf().catch(() => {});
+});
+downloadButton.addEventListener("click", () => {
+  try {
+    downloadPdf();
+  } catch (error) {
+    updateStatus(error instanceof Error ? error.message : "Unable to download PDF.", "error");
+  }
+});
+
+const xlsxToPdf = {
+  convert: convertXlsxToPdf,
+  base64ToBytes,
+  bytesToBase64,
+  downloadPdf,
+  ensureConverter,
+  updateProgress,
+  updateStatus,
+  elements: {
+    xlsxBase64Input,
+    fileInput,
+    pdfBase64Output,
+    convertButton,
+    downloadButton,
+    status,
+  },
+  get converter() {
+    return converter;
+  },
+  get busy() {
+    return busy;
+  },
+};
+
+window.xlsxToPdf = xlsxToPdf;
+window.convertXlsxToPdf = convertXlsxToPdf;
+window.base64ToBytes = base64ToBytes;
+window.bytesToBase64 = bytesToBase64;
+window.downloadPdf = downloadPdf;
+window.ensureConverter = ensureConverter;
+window.updateProgress = updateProgress;
+window.updateStatus = updateStatus;
+window.xlsxBase64Input = xlsxBase64Input;
+window.fileInput = fileInput;
+window.pdfBase64Output = pdfBase64Output;
+window.convertButton = convertButton;
+window.downloadButton = downloadButton;
+window.statusElement = status;
+Object.defineProperty(window, "converter", {
+  configurable: true,
+  get: () => converter,
+});
+Object.defineProperty(window, "busy", {
+  configurable: true,
+  get: () => busy,
 });
 
 window.addEventListener("beforeunload", () => {
