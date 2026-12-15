@@ -75,6 +75,11 @@ function updateProgress(info) {
 async function convertFile() {
   if (!fileToConvert || busy) return;
 
+  if (!window.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") {
+    setStatus("The browser security setup is not ready. Reload the page, then try again.", "error");
+    return;
+  }
+
   busy = true;
   convertButton.disabled = true;
   removeFileButton.disabled = true;
@@ -83,14 +88,24 @@ async function convertFile() {
   progress.value = 0;
   setStatus("Starting the converter…");
 
+  let initializationTimeout;
   try {
     if (!converter) {
       converter = new WorkerBrowserConverter({
         ...createWasmPaths(`${import.meta.env.BASE_URL}wasm/`),
         browserWorkerJs: `${import.meta.env.BASE_URL}browser.worker.js`,
         onProgress: updateProgress,
+        onError: (error) => console.error("LibreOffice engine error:", error),
       });
-      await converter.initialize();
+      await Promise.race([
+        converter.initialize(),
+        new Promise((_, reject) => {
+          initializationTimeout = window.setTimeout(
+            () => reject(new Error("The converter engine took too long to load. Reload the page and try again.")),
+            12 * 60 * 1000,
+          );
+        }),
+      ]);
     }
 
     setStatus(`Converting ${fileToConvert.name}…`);
@@ -112,8 +127,13 @@ async function convertFile() {
     setStatus(`Done — ${result.filename} has been downloaded.`, "success");
   } catch (error) {
     console.error("XLSX to PDF conversion failed:", error);
+    if (converter) {
+      await converter.destroy().catch(() => {});
+      converter = null;
+    }
     setStatus(error instanceof Error ? `Conversion failed: ${error.message}` : "Conversion failed. Please try again.", "error");
   } finally {
+    window.clearTimeout(initializationTimeout);
     busy = false;
     convertButton.disabled = !fileToConvert;
     removeFileButton.disabled = false;
