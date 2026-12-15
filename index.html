@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Convert Excel spreadsheets to PDF privately in your browser."
+    />
+    <meta name="theme-color" content="#f5f7f4" />
+    <title>Sheet to PDF</title>
+  </head>
+  <body>
+    <script src="%BASE_URL%coi-serviceworker.js"></script>
+    <main class="page-shell">
+      <header class="topbar">
+        <a class="brand" href="./" aria-label="Sheet to PDF home">
+          <span class="brand-mark" aria-hidden="true">S</span>
+          <span>sheet<span class="brand-light">to</span>pdf</span>
+        </a>
+        <span class="local-badge"><span aria-hidden="true"></span> Private by design</span>
+      </header>
+
+      <section class="hero" aria-labelledby="page-title">
+        <p class="eyebrow">A simpler way to share spreadsheets</p>
+        <h1 id="page-title">Your spreadsheet,<br /><span>ready for paper.</span></h1>
+        <p class="intro">
+          Turn an Excel workbook into a polished PDF. Your file stays on this device —
+          nothing is uploaded.
+        </p>
+      </section>
+
+      <section class="converter-card" aria-label="XLSX to PDF converter">
+        <label class="drop-area" id="drop-area" for="file-input">
+          <span class="upload-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none">
+              <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14.5v4A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-4" />
+            </svg>
+          </span>
+          <span class="drop-title" id="drop-title">Drop your Excel file here</span>
+          <span class="drop-hint" id="drop-hint">or <span>browse files</span></span>
+          <span class="file-types">.XLSX files</span>
+          <input id="file-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+        </label>
+
+        <div class="selected-file" id="selected-file" hidden>
+          <span class="file-icon" aria-hidden="true">XLSX</span>
+          <span class="file-details">
+            <span class="file-name" id="file-name"></span>
+            <span class="file-size" id="file-size"></span>
+          </span>
+          <button class="remove-file" id="remove-file" type="button" aria-label="Remove selected file">×</button>
+        </div>
+
+        <div class="conversion-row">
+          <div class="format-flow" aria-label="Convert XLSX to PDF">
+            <span>XLSX</span>
+            <svg viewBox="0 0 20 12" fill="none" aria-hidden="true">
+              <path d="M1 6h17m0 0-5-5m5 5-5 5" />
+            </svg>
+            <span class="pdf-label">PDF</span>
+          </div>
+          <button class="convert-button" id="convert-button" type="button" disabled>
+            Convert to PDF
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4 10h12m0 0-5-5m5 5-5 5" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="status-area" id="status-area" aria-live="polite">
+          <div class="progress-track" id="progress-track" hidden>
+            <progress id="progress" max="100" value="0">0%</progress>
+          </div>
+          <p class="status-message" id="status-message">Choose an .xlsx file to get started.</p>
+        </div>
+      </section>
+
+      <footer class="page-footer">
+        <p><span aria-hidden="true">✦</span> Powered by LibreOffice, running locally in your browser.</p>
+        <p class="first-load-note">The converter downloads its engine the first time you use it.</p>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
