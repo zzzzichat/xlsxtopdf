@@ -12,6 +12,8 @@ first time a visitor converts a file. Browsers cache the runtime after download.
 
 Paste XLSX base64 into the input or choose a local `.xlsx` file. The converted
 PDF base64 appears in the output box and can be downloaded from the page.
+Conversions that do not finish within five minutes are stopped and the converter
+restarts automatically when you try again.
 
 The page exposes its controls and helpers through `window.xlsxToPdf`, including
 `window.xlsxToPdf.convert(base64)`, `base64ToBytes`, `bytesToBase64`,
@@ -35,7 +37,8 @@ npm run preview
 ```
 
 The build copies the converter's WebAssembly runtime and browser worker into
-`dist`; do not commit those generated files to the repository.
+`dist` and applies browser deadlock workarounds for the pinned converter
+version; do not commit those generated files to the repository.
 
 ## Deploy to GitHub Pages
 

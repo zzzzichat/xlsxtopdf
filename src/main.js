@@ -8,8 +8,10 @@ const convertButton = document.querySelector("#convert-button");
 const downloadButton = document.querySelector("#download-button");
 const status = document.querySelector("#status");
 
+const CONVERSION_TIMEOUT_MS = 5 * 60 * 1000;
 let converter = null;
 let busy = false;
+let activeConversion = null;
 
 function base64ToBytes(value) {
   const base64 = value.replace(/^data:[^,]*;base64,/i, "").replace(/\s/g, "");
@@ -45,18 +47,28 @@ function updateProgress(info) {
   updateStatus(info.message || "Preparing converter…");
 }
 
+function terminateWorker(instance) {
+  // destroy() waits for a worker reply, which may never arrive after a failure.
+  const worker = instance?.worker;
+  if (worker instanceof Worker) worker.terminate();
+}
+
 async function ensureConverter() {
   if (!window.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") {
     throw new Error("Browser security setup is not ready. Reload the page and try again.");
   }
   if (converter) return converter;
 
-  converter = new WorkerBrowserConverter({
+  const instance = new WorkerBrowserConverter({
     ...createWasmPaths(`${import.meta.env.BASE_URL}wasm/`),
     browserWorkerJs: `${import.meta.env.BASE_URL}browser.worker.js`,
     onProgress: updateProgress,
-    onError: (error) => console.error("LibreOffice engine error:", error),
+    onError: (error) => {
+      console.error("LibreOffice engine error:", error);
+      if (activeConversion?.converter === instance) activeConversion.reject(error);
+    },
   });
+  converter = instance;
 
   let initializationTimeout;
   try {
@@ -70,7 +82,7 @@ async function ensureConverter() {
       }),
     ]);
   } catch (error) {
-    await converter.destroy().catch(() => {});
+    terminateWorker(converter);
     converter = null;
     throw error;
   } finally {
@@ -95,15 +107,25 @@ async function convertXlsxToPdf(value = xlsxBase64Input.value) {
   convertButton.disabled = true;
   downloadButton.disabled = true;
   updateStatus("Starting the converter…");
+  let conversionTimeout;
 
   try {
     const activeConverter = await ensureConverter();
     updateStatus("Converting workbook…");
-    const result = await activeConverter.convert(
-      inputBytes,
-      { outputFormat: "pdf", inputFormat: "xlsx" },
-      "workbook.xlsx",
-    );
+    let rejectWorkerError;
+    const workerError = new Promise((_, reject) => {
+      rejectWorkerError = reject;
+    });
+    activeConversion = { converter: activeConverter, reject: rejectWorkerError };
+    const result = await Promise.race([
+      activeConverter.convert(inputBytes, { outputFormat: "pdf", inputFormat: "xlsx" }, "workbook.xlsx"),
+      workerError,
+      new Promise((_, reject) => {
+        conversionTimeout = window.setTimeout(() => {
+          reject(new Error("Conversion timed out after 5 minutes. The worker was stopped; please try again."));
+        }, CONVERSION_TIMEOUT_MS);
+      }),
+    ]);
     const pdfBase64 = bytesToBase64(result.data);
     pdfBase64Output.value = pdfBase64;
     downloadButton.disabled = false;
@@ -111,13 +133,13 @@ async function convertXlsxToPdf(value = xlsxBase64Input.value) {
     return pdfBase64;
   } catch (error) {
     console.error("XLSX to PDF conversion failed:", error);
-    if (converter) {
-      await converter.destroy().catch(() => {});
-      converter = null;
-    }
+    terminateWorker(converter);
+    converter = null;
     updateStatus(error instanceof Error ? `Conversion failed: ${error.message}` : "Conversion failed.", "error");
     throw error;
   } finally {
+    activeConversion = null;
+    window.clearTimeout(conversionTimeout);
     busy = false;
     convertButton.disabled = false;
   }
