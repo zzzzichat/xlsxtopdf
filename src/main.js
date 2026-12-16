@@ -13,6 +13,13 @@ let converter = null;
 let busy = false;
 let activeConversion = null;
 
+function getAvailableThreads() {
+  const threads = navigator.hardwareConcurrency;
+  return Number.isFinite(threads) && threads > 0 ? Math.floor(threads) : 1;
+}
+
+const availableThreads = getAvailableThreads();
+
 function base64ToBytes(value) {
   const base64 = value.replace(/^data:[^,]*;base64,/i, "").replace(/\s/g, "");
   if (!base64 || !/^[\da-z+/]*={0,2}$/i.test(base64) || base64.length % 4 === 1) {
@@ -206,6 +213,8 @@ const xlsxToPdf = {
   ensureConverter,
   updateProgress,
   updateStatus,
+  getAvailableThreads,
+  availableThreads,
   elements: {
     xlsxBase64Input,
     fileInput,
@@ -230,6 +239,8 @@ window.downloadPdf = downloadPdf;
 window.ensureConverter = ensureConverter;
 window.updateProgress = updateProgress;
 window.updateStatus = updateStatus;
+window.getAvailableThreads = getAvailableThreads;
+window.availableThreads = availableThreads;
 window.xlsxBase64Input = xlsxBase64Input;
 window.fileInput = fileInput;
 window.pdfBase64Output = pdfBase64Output;
@@ -244,6 +255,8 @@ Object.defineProperty(window, "busy", {
   configurable: true,
   get: () => busy,
 });
+
+updateStatus(`Ready. ${availableThreads} thread${availableThreads === 1 ? "" : "s"} available.`);
 
 window.addEventListener("beforeunload", () => {
   converter?.destroy();
