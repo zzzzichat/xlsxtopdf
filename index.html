@@ -18,6 +18,10 @@
       <label for="file-input">Or choose XLSX files</label>
       <input id="file-input" type="file" multiple accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
 
+      <label for="concurrency-input">Concurrent conversions: <output id="concurrency-output" for="concurrency-input">2</output></label>
+      <input id="concurrency-input" type="range" min="1" max="4" step="1" value="2" />
+      <small>More workers use more memory and CPU. Lower concurrency if your browser slows down.</small>
+
       <section aria-labelledby="queue-heading">
         <h2 id="queue-heading">Conversion queue</h2>
         <p id="queue-summary">No workbooks queued.</p>

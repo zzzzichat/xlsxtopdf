@@ -39,6 +39,14 @@ input {
   justify-self: start;
 }
 
+input[type="range"] {
+  width: min(100%, 24rem);
+}
+
+small {
+  color: #555;
+}
+
 #status[data-kind="error"] {
   color: #b00020;
 }

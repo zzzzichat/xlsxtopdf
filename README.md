@@ -11,14 +11,16 @@ The LibreOffice WebAssembly engine is large (roughly 240 MB) and downloads the
 first time a visitor converts a file. Browsers cache the runtime after download.
 
 Paste one XLSX base64 value per line or choose multiple local `.xlsx` files.
-Workbooks are queued and converted sequentially in the browser. The queue shows
-the 1-based index and status of each workbook; the most recent PDF base64 appears
-in the output box and can be downloaded. Use **Copy new PDF base64s as JSON** at
+Workbooks are queued and converted in the browser with the concurrency set by
+the slider (one to four workers). The queue shows the 1-based index and status
+of each workbook; the most recent PDF base64 appears in the output box and can
+be downloaded. Use **Copy new PDF base64s as JSON** at
 any time to copy completed results that have not been copied yet. The copied
 value is a JSON array of objects with `index` and `base64` fields. A result is
 marked copied only after the clipboard write succeeds. Failed conversions do not
 stop the remaining queue. Conversions that do not finish within five minutes are
 stopped and the converter restarts automatically for the next workbook.
+Each concurrent conversion uses a separate worker and adds CPU and memory load.
 
 The page exposes its controls and helpers through `window.xlsxToPdf`, including
 `window.xlsxToPdf.convert(base64)`, `base64ToBytes`, `bytesToBase64`,

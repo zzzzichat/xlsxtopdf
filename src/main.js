@@ -7,19 +7,23 @@ const pdfBase64Output = document.querySelector("#pdf-base64");
 const convertButton = document.querySelector("#convert-button");
 const downloadButton = document.querySelector("#download-button");
 const copyButton = document.querySelector("#copy-button");
+const concurrencyInput = document.querySelector("#concurrency-input");
+const concurrencyOutput = document.querySelector("#concurrency-output");
 const queueSummary = document.querySelector("#queue-summary");
 const queueList = document.querySelector("#queue-list");
 const status = document.querySelector("#status");
 
 const CONVERSION_TIMEOUT_MS = 5 * 60 * 1000;
+const MAX_CONCURRENCY = 4;
 let converter = null;
 let busy = false;
-let activeConversion = null;
-let currentItem = null;
-let queuePump = null;
+let concurrency = 2;
 let nextIndex = 1;
 let lastSuccessfulName = "workbook.xlsx";
 const queue = [];
+const workerSlots = [];
+const converters = new Set();
+const compatibilitySlot = { converter: null, currentItem: null, activeConversion: null };
 
 function getAvailableThreads() {
   const threads = navigator.hardwareConcurrency;
@@ -58,8 +62,9 @@ function updateStatus(message, kind = "") {
   status.dataset.kind = kind;
 }
 
-function updateProgress(info) {
+function updateProgress(info, slot) {
   const progress = info.message || "Preparing converter…";
+  const currentItem = slot?.currentItem;
   updateStatus(currentItem ? `[${currentItem.index}] ${progress}` : progress);
 }
 
@@ -86,6 +91,7 @@ function updateQueueUi() {
     ? `${queue.length} total · ${counts.queued} queued · ${counts.converting} converting · ${counts.completed} completed · ${counts.failed} failed · ${counts.uncopied} not copied`
     : "No workbooks queued.";
   copyButton.disabled = counts.uncopied === 0;
+  busy = counts.converting > 0;
 }
 
 function terminateWorker(instance) {
@@ -94,27 +100,42 @@ function terminateWorker(instance) {
   if (worker instanceof Worker) worker.terminate();
 }
 
-async function ensureConverter() {
+function setSlotConverter(slot, instance) {
+  slot.converter = instance;
+  converters.add(instance);
+  if (!converter) converter = instance;
+}
+
+function releaseSlotConverter(slot) {
+  if (!slot.converter) return;
+  const instance = slot.converter;
+  terminateWorker(instance);
+  converters.delete(instance);
+  slot.converter = null;
+  if (converter === instance) converter = converters.values().next().value || null;
+}
+
+async function ensureConverter(slot = compatibilitySlot) {
   if (!window.crossOriginIsolated || typeof SharedArrayBuffer === "undefined") {
     throw new Error("Browser security setup is not ready. Reload the page and try again.");
   }
-  if (converter) return converter;
+  if (slot.converter) return slot.converter;
 
   const instance = new WorkerBrowserConverter({
     ...createWasmPaths(`${import.meta.env.BASE_URL}wasm/`),
     browserWorkerJs: `${import.meta.env.BASE_URL}browser.worker.js`,
-    onProgress: updateProgress,
+    onProgress: (info) => updateProgress(info, slot),
     onError: (error) => {
       console.error("LibreOffice engine error:", error);
-      if (activeConversion?.converter === instance) activeConversion.reject(error);
+      if (slot.activeConversion?.converter === instance) slot.activeConversion.reject(error);
     },
   });
-  converter = instance;
+  setSlotConverter(slot, instance);
 
   let initializationTimeout;
   try {
     await Promise.race([
-      converter.initialize(),
+      instance.initialize(),
       new Promise((_, reject) => {
         initializationTimeout = window.setTimeout(
           () => reject(new Error("The converter engine took too long to load. Reload the page and try again.")),
@@ -123,25 +144,24 @@ async function ensureConverter() {
       }),
     ]);
   } catch (error) {
-    terminateWorker(converter);
-    converter = null;
+    releaseSlotConverter(slot);
     throw error;
   } finally {
     window.clearTimeout(initializationTimeout);
   }
 
-  return converter;
+  return slot.converter;
 }
 
-async function convertItem(item, inputBytes) {
+async function convertItem(item, inputBytes, slot) {
   let conversionTimeout;
-  const activeConverter = await ensureConverter();
+  const activeConverter = await ensureConverter(slot);
   updateStatus(`[${item.index}] Converting ${item.name}…`);
   let rejectWorkerError;
   const workerError = new Promise((_, reject) => {
     rejectWorkerError = reject;
   });
-  activeConversion = { converter: activeConverter, reject: rejectWorkerError };
+  slot.activeConversion = { converter: activeConverter, reject: rejectWorkerError };
 
   try {
     const result = await Promise.race([
@@ -155,29 +175,27 @@ async function convertItem(item, inputBytes) {
     ]);
     return bytesToBase64(result.data);
   } catch (error) {
-    terminateWorker(converter);
-    converter = null;
+    releaseSlotConverter(slot);
     throw error;
   } finally {
-    activeConversion = null;
+    slot.activeConversion = null;
     window.clearTimeout(conversionTimeout);
   }
 }
 
-async function drainQueue() {
-  busy = true;
-  while (true) {
+async function runSlot(slot) {
+  while (!slot.retire) {
     const item = queue.find((queuedItem) => queuedItem.status === "queued");
     if (!item) break;
 
-    currentItem = item;
+    slot.currentItem = item;
     item.status = "converting";
     updateQueueUi();
     try {
       const inputBytes = item.file
         ? new Uint8Array(await item.file.arrayBuffer())
         : base64ToBytes(item.base64);
-      item.pdfBase64 = await convertItem(item, inputBytes);
+      item.pdfBase64 = await convertItem(item, inputBytes, slot);
       item.status = "completed";
       pdfBase64Output.value = item.pdfBase64;
       lastSuccessfulName = item.name.replace(/\.xlsx$/i, "") + ".pdf";
@@ -191,12 +209,14 @@ async function drainQueue() {
       updateStatus(`[${item.index}] ${item.name} failed: ${item.error}`, "error");
       item.reject?.(error);
     } finally {
-      currentItem = null;
+      slot.currentItem = null;
       updateQueueUi();
     }
   }
+}
 
-  busy = false;
+function finishQueueIfIdle() {
+  if (workerSlots.length || queue.some((item) => item.status === "queued" || item.status === "converting")) return;
   if (queue.some((item) => item.status === "completed")) {
     updateStatus("Queue processing complete. Copy new PDF base64s as JSON when ready.");
   } else if (queue.length) {
@@ -205,12 +225,25 @@ async function drainQueue() {
 }
 
 function startQueue() {
-  if (queuePump) return queuePump;
-  queuePump = drainQueue().finally(() => {
-    queuePump = null;
-    if (queue.some((item) => item.status === "queued")) startQueue();
-  });
-  return queuePump;
+  for (let index = 0; index < workerSlots.length; index++) {
+    workerSlots[index].retire = index >= concurrency;
+  }
+
+  const queuedCount = queue.filter((item) => item.status === "queued").length;
+  while (workerSlots.length < concurrency && workerSlots.length < queuedCount) {
+    const slot = { converter: null, currentItem: null, activeConversion: null, retire: false };
+    workerSlots.push(slot);
+    runSlot(slot).finally(() => {
+      releaseSlotConverter(slot);
+      const slotIndex = workerSlots.indexOf(slot);
+      if (slotIndex !== -1) workerSlots.splice(slotIndex, 1);
+      busy = workerSlots.length > 0;
+      updateQueueUi();
+      startQueue();
+      finishQueueIfIdle();
+    });
+  }
+  busy = workerSlots.length > 0;
 }
 
 function addQueueItem(item) {
@@ -336,6 +369,14 @@ fileInput.addEventListener("change", () => {
 });
 
 convertButton.addEventListener("click", queuePastedWorkbooks);
+concurrencyInput.max = String(MAX_CONCURRENCY);
+concurrency = Number(concurrencyInput.value);
+concurrencyInput.addEventListener("input", () => {
+  concurrency = Math.min(MAX_CONCURRENCY, Math.max(1, Number(concurrencyInput.value)));
+  concurrencyOutput.value = String(concurrency);
+  concurrencyOutput.textContent = String(concurrency);
+  startQueue();
+});
 copyButton.addEventListener("click", () => {
   copyUncopiedResults();
 });
@@ -364,6 +405,8 @@ const xlsxToPdf = {
     convertButton,
     downloadButton,
     copyButton,
+    concurrencyInput,
+    concurrencyOutput,
     queueSummary,
     queueList,
     status,
@@ -376,6 +419,9 @@ const xlsxToPdf = {
   },
   get busy() {
     return busy;
+  },
+  get concurrency() {
+    return concurrency;
   },
 };
 
@@ -394,6 +440,7 @@ window.fileInput = fileInput;
 window.pdfBase64Output = pdfBase64Output;
 window.convertButton = convertButton;
 window.downloadButton = downloadButton;
+window.concurrencyInput = concurrencyInput;
 window.statusElement = status;
 Object.defineProperty(window, "converter", {
   configurable: true,
@@ -408,5 +455,5 @@ updateQueueUi();
 updateStatus(`Ready. ${availableThreads} thread${availableThreads === 1 ? "" : "s"} available.`);
 
 window.addEventListener("beforeunload", () => {
-  converter?.destroy();
+  for (const activeConverter of converters) activeConverter.destroy();
 });
