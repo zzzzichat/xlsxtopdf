@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Convert an XLSX workbook to a base64 PDF in your browser." />
+    <meta name="description" content="Batch convert XLSX workbooks to base64 PDFs in your browser." />
     <title>XLSX to PDF</title>
   </head>
   <body>
@@ -11,18 +11,24 @@
     <main>
       <h1>XLSX to PDF</h1>
 
-      <label for="xlsx-base64">XLSX input (base64)</label>
-      <textarea id="xlsx-base64" rows="8" placeholder="Paste XLSX base64 here"></textarea>
+      <label for="xlsx-base64">XLSX input (one base64 workbook per line)</label>
+      <textarea id="xlsx-base64" rows="8" placeholder="Paste one or more XLSX base64 values, one per line"></textarea>
+      <button id="convert-button" type="button">Queue pasted workbook(s)</button>
 
-      <label for="file-input">Or choose an XLSX file</label>
-      <input id="file-input" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+      <label for="file-input">Or choose XLSX files</label>
+      <input id="file-input" type="file" multiple accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
 
-      <button id="convert-button" type="button">Convert to PDF</button>
+      <section aria-labelledby="queue-heading">
+        <h2 id="queue-heading">Conversion queue</h2>
+        <p id="queue-summary">No workbooks queued.</p>
+        <ol id="queue-list"></ol>
+      </section>
+      <button id="copy-button" type="button" disabled>Copy new PDF base64s as JSON</button>
 
-      <label for="pdf-base64">PDF output (base64)</label>
+      <label for="pdf-base64">Most recent PDF output (base64)</label>
       <textarea id="pdf-base64" rows="8" readonly placeholder="PDF base64 will appear here"></textarea>
 
-      <button id="download-button" type="button" disabled>Download PDF</button>
+      <button id="download-button" type="button" disabled>Download most recent PDF</button>
       <p id="status" role="status" aria-live="polite">Ready.</p>
     </main>
     <script type="module" src="/src/main.js"></script>

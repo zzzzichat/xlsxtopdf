@@ -6,12 +6,20 @@ const fileInput = document.querySelector("#file-input");
 const pdfBase64Output = document.querySelector("#pdf-base64");
 const convertButton = document.querySelector("#convert-button");
 const downloadButton = document.querySelector("#download-button");
+const copyButton = document.querySelector("#copy-button");
+const queueSummary = document.querySelector("#queue-summary");
+const queueList = document.querySelector("#queue-list");
 const status = document.querySelector("#status");
 
 const CONVERSION_TIMEOUT_MS = 5 * 60 * 1000;
 let converter = null;
 let busy = false;
 let activeConversion = null;
+let currentItem = null;
+let queuePump = null;
+let nextIndex = 1;
+let lastSuccessfulName = "workbook.xlsx";
+const queue = [];
 
 function getAvailableThreads() {
   const threads = navigator.hardwareConcurrency;
@@ -51,7 +59,33 @@ function updateStatus(message, kind = "") {
 }
 
 function updateProgress(info) {
-  updateStatus(info.message || "Preparing converter…");
+  const progress = info.message || "Preparing converter…";
+  updateStatus(currentItem ? `[${currentItem.index}] ${progress}` : progress);
+}
+
+function updateQueueUi() {
+  queueList.replaceChildren();
+  for (const item of queue) {
+    const row = document.createElement("li");
+    row.dataset.kind = item.error ? "error" : "";
+    const state = item.status === "completed"
+      ? item.copied ? "Completed · copied" : "Completed"
+      : item.status === "failed" ? `Failed: ${item.error}` : item.status === "converting" ? "Converting" : "Queued";
+    row.textContent = `[${item.index}] ${item.name} — ${state}`;
+    queueList.append(row);
+  }
+
+  const counts = {
+    queued: queue.filter((item) => item.status === "queued").length,
+    converting: queue.filter((item) => item.status === "converting").length,
+    completed: queue.filter((item) => item.status === "completed").length,
+    failed: queue.filter((item) => item.status === "failed").length,
+    uncopied: queue.filter((item) => item.status === "completed" && !item.copied).length,
+  };
+  queueSummary.textContent = queue.length
+    ? `${queue.length} total · ${counts.queued} queued · ${counts.converting} converting · ${counts.completed} completed · ${counts.failed} failed · ${counts.uncopied} not copied`
+    : "No workbooks queued.";
+  copyButton.disabled = counts.uncopied === 0;
 }
 
 function terminateWorker(instance) {
@@ -99,57 +133,161 @@ async function ensureConverter() {
   return converter;
 }
 
-async function convertXlsxToPdf(value = xlsxBase64Input.value) {
-  if (busy) throw new Error("A conversion is already in progress.");
-
-  let inputBytes;
-  try {
-    inputBytes = base64ToBytes(value);
-  } catch (error) {
-    updateStatus(error.message, "error");
-    throw error;
-  }
-
-  busy = true;
-  convertButton.disabled = true;
-  downloadButton.disabled = true;
-  updateStatus("Starting the converter…");
+async function convertItem(item, inputBytes) {
   let conversionTimeout;
+  const activeConverter = await ensureConverter();
+  updateStatus(`[${item.index}] Converting ${item.name}…`);
+  let rejectWorkerError;
+  const workerError = new Promise((_, reject) => {
+    rejectWorkerError = reject;
+  });
+  activeConversion = { converter: activeConverter, reject: rejectWorkerError };
 
   try {
-    const activeConverter = await ensureConverter();
-    updateStatus("Converting workbook…");
-    let rejectWorkerError;
-    const workerError = new Promise((_, reject) => {
-      rejectWorkerError = reject;
-    });
-    activeConversion = { converter: activeConverter, reject: rejectWorkerError };
     const result = await Promise.race([
-      activeConverter.convert(inputBytes, { outputFormat: "pdf", inputFormat: "xlsx" }, "workbook.xlsx"),
+      activeConverter.convert(inputBytes, { outputFormat: "pdf", inputFormat: "xlsx" }, item.name),
       workerError,
       new Promise((_, reject) => {
         conversionTimeout = window.setTimeout(() => {
-          reject(new Error("Conversion timed out after 5 minutes. The worker was stopped; please try again."));
+          reject(new Error("Conversion timed out after 5 minutes. The worker was stopped."));
         }, CONVERSION_TIMEOUT_MS);
       }),
     ]);
-    const pdfBase64 = bytesToBase64(result.data);
-    pdfBase64Output.value = pdfBase64;
-    downloadButton.disabled = false;
-    updateStatus("Conversion complete.");
-    return pdfBase64;
+    return bytesToBase64(result.data);
   } catch (error) {
-    console.error("XLSX to PDF conversion failed:", error);
     terminateWorker(converter);
     converter = null;
-    updateStatus(error instanceof Error ? `Conversion failed: ${error.message}` : "Conversion failed.", "error");
     throw error;
   } finally {
     activeConversion = null;
     window.clearTimeout(conversionTimeout);
-    busy = false;
-    convertButton.disabled = false;
   }
+}
+
+async function drainQueue() {
+  busy = true;
+  while (true) {
+    const item = queue.find((queuedItem) => queuedItem.status === "queued");
+    if (!item) break;
+
+    currentItem = item;
+    item.status = "converting";
+    updateQueueUi();
+    try {
+      const inputBytes = item.file
+        ? new Uint8Array(await item.file.arrayBuffer())
+        : base64ToBytes(item.base64);
+      item.pdfBase64 = await convertItem(item, inputBytes);
+      item.status = "completed";
+      pdfBase64Output.value = item.pdfBase64;
+      lastSuccessfulName = item.name.replace(/\.xlsx$/i, "") + ".pdf";
+      downloadButton.disabled = false;
+      updateStatus(`[${item.index}] ${item.name} converted.`);
+      item.resolve?.(item.pdfBase64);
+    } catch (error) {
+      item.status = "failed";
+      item.error = error instanceof Error ? error.message : "Conversion failed.";
+      console.error(`XLSX to PDF conversion failed for queue item ${item.index}:`, error);
+      updateStatus(`[${item.index}] ${item.name} failed: ${item.error}`, "error");
+      item.reject?.(error);
+    } finally {
+      currentItem = null;
+      updateQueueUi();
+    }
+  }
+
+  busy = false;
+  if (queue.some((item) => item.status === "completed")) {
+    updateStatus("Queue processing complete. Copy new PDF base64s as JSON when ready.");
+  } else if (queue.length) {
+    updateStatus("Queue processing complete. No workbooks converted successfully.", "error");
+  }
+}
+
+function startQueue() {
+  if (queuePump) return queuePump;
+  queuePump = drainQueue().finally(() => {
+    queuePump = null;
+    if (queue.some((item) => item.status === "queued")) startQueue();
+  });
+  return queuePump;
+}
+
+function addQueueItem(item) {
+  const queueItem = {
+    index: nextIndex++,
+    name: item.name,
+    file: item.file,
+    base64: item.base64,
+    status: "queued",
+    copied: false,
+    resolve: item.resolve,
+    reject: item.reject,
+  };
+  queue.push(queueItem);
+  return queueItem;
+}
+
+function queuePastedWorkbooks() {
+  const values = xlsxBase64Input.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean);
+  if (!values.length) {
+    updateStatus("Paste one or more XLSX base64 values, one per line.", "error");
+    return;
+  }
+
+  values.forEach((base64, index) => {
+    addQueueItem({ name: `Pasted workbook ${index + 1}.xlsx`, base64 });
+  });
+  xlsxBase64Input.value = "";
+  updateQueueUi();
+  updateStatus(`Queued ${values.length} pasted workbook${values.length === 1 ? "" : "s"}.`);
+  startQueue();
+}
+
+function queueFiles(files) {
+  const acceptedFiles = [];
+  let skipped = 0;
+  for (const file of files) {
+    if (!/\.xlsx$/i.test(file.name) || file.size === 0) {
+      skipped++;
+      continue;
+    }
+    acceptedFiles.push(file);
+  }
+
+  for (const file of acceptedFiles) addQueueItem({ name: file.name, file });
+  updateQueueUi();
+  if (acceptedFiles.length) {
+    const skippedMessage = skipped ? ` ${skipped} invalid or empty file(s) skipped.` : "";
+    updateStatus(`Queued ${acceptedFiles.length} workbook${acceptedFiles.length === 1 ? "" : "s"}.${skippedMessage}`, skipped ? "error" : "");
+    startQueue();
+  } else {
+    updateStatus(
+      files.length ? "No valid, non-empty .xlsx files were selected." : "Choose one or more .xlsx files.",
+      files.length ? "error" : "",
+    );
+  }
+}
+
+async function convertXlsxToPdf(value = xlsxBase64Input.value) {
+  const base64 = value.trim();
+  if (!base64) throw new Error("Paste XLSX base64 data before converting.");
+
+  let resolveConversion;
+  let rejectConversion;
+  const result = new Promise((resolve, reject) => {
+    resolveConversion = resolve;
+    rejectConversion = reject;
+  });
+  const item = addQueueItem({
+    name: "Pasted workbook.xlsx",
+    base64,
+    resolve: resolveConversion,
+    reject: rejectConversion,
+  });
+  updateQueueUi();
+  startQueue();
+  return result;
 }
 
 function downloadPdf() {
@@ -160,42 +298,46 @@ function downloadPdf() {
   const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
   const link = document.createElement("a");
   link.href = url;
-  link.download = "workbook.pdf";
+  link.download = lastSuccessfulName;
   link.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-fileInput.addEventListener("change", async () => {
-  const file = fileInput.files?.[0];
-  if (!file) return;
-  if (!/\.xlsx$/i.test(file.name)) {
-    fileInput.value = "";
-    updateStatus("Please choose an .xlsx workbook.", "error");
+async function copyUncopiedResults() {
+  const results = queue
+    .filter((item) => item.status === "completed" && !item.copied)
+    .map((item) => ({ index: item.index, base64: item.pdfBase64 }));
+  if (!results.length) {
+    updateStatus("There are no new PDF results to copy.");
     return;
   }
-  if (file.size === 0) {
-    fileInput.value = "";
-    updateStatus("That file is empty. Choose another workbook.", "error");
+  if (!navigator.clipboard?.writeText) {
+    updateStatus("Clipboard access is unavailable. Use a secure browser context and try again.", "error");
     return;
   }
 
   try {
-    xlsxBase64Input.value = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
-    pdfBase64Output.value = "";
-    downloadButton.disabled = true;
-    updateStatus(`${file.name} loaded as base64.`);
+    await navigator.clipboard.writeText(JSON.stringify(results));
+    const copiedIndexes = new Set(results.map((result) => result.index));
+    for (const item of queue) {
+      if (copiedIndexes.has(item.index)) item.copied = true;
+    }
+    updateQueueUi();
+    updateStatus(`Copied ${results.length} PDF result${results.length === 1 ? "" : "s"} as JSON.`);
   } catch (error) {
-    updateStatus(error instanceof Error ? `Unable to read file: ${error.message}` : "Unable to read file.", "error");
+    console.error("Unable to copy PDF results:", error);
+    updateStatus(error instanceof Error ? `Unable to copy results: ${error.message}` : "Unable to copy results.", "error");
   }
+}
+
+fileInput.addEventListener("change", () => {
+  queueFiles(Array.from(fileInput.files || []));
+  fileInput.value = "";
 });
 
-xlsxBase64Input.addEventListener("input", () => {
-  pdfBase64Output.value = "";
-  downloadButton.disabled = true;
-});
-
-convertButton.addEventListener("click", () => {
-  convertXlsxToPdf().catch(() => {});
+convertButton.addEventListener("click", queuePastedWorkbooks);
+copyButton.addEventListener("click", () => {
+  copyUncopiedResults();
 });
 downloadButton.addEventListener("click", () => {
   try {
@@ -221,7 +363,13 @@ const xlsxToPdf = {
     pdfBase64Output,
     convertButton,
     downloadButton,
+    copyButton,
+    queueSummary,
+    queueList,
     status,
+  },
+  get queue() {
+    return queue;
   },
   get converter() {
     return converter;
@@ -256,6 +404,7 @@ Object.defineProperty(window, "busy", {
   get: () => busy,
 });
 
+updateQueueUi();
 updateStatus(`Ready. ${availableThreads} thread${availableThreads === 1 ? "" : "s"} available.`);
 
 window.addEventListener("beforeunload", () => {
