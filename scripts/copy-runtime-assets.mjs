@@ -1,5 +1,5 @@
 import { mkdir, readdir, copyFile, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const root = process.cwd();
 const output = resolve(root, "dist");
@@ -10,15 +10,31 @@ const coiScript = resolve(root, "node_modules/coi-serviceworker/coi-serviceworke
 function replaceExactlyOnce(source, target, replacement, description) {
   const index = source.indexOf(target);
   if (index < 0 || source.indexOf(target, index + target.length) >= 0) {
-    throw new Error(`Could not uniquely locate ${description} in the LibreOffice runtime.`);
+    throw new Error(`Could not uniquely locate ${description}.`);
   }
   return `${source.slice(0, index)}${replacement}${source.slice(index + target.length)}`;
 }
 
+async function copyCoiScript(destination) {
+  const indexHtml = await readFile(resolve(root, "index.html"), "utf8");
+  const policy = indexHtml.match(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"/s)?.[1];
+  if (!policy) {
+    throw new Error("Could not find the Content Security Policy in index.html.");
+  }
+
+  let script = await readFile(coiScript, "utf8");
+  script = replaceExactlyOnce(
+    script,
+    "const newHeaders = new Headers(response.headers);",
+    `const newHeaders = new Headers(response.headers);\n                    newHeaders.set("Content-Security-Policy", ${JSON.stringify(policy)});`,
+    "the COI service worker response headers",
+  );
+  await mkdir(dirname(destination), { recursive: true });
+  await writeFile(destination, script);
+}
+
 if (process.argv.includes("--coi-only")) {
-  const publicDir = resolve(root, "public");
-  await mkdir(publicDir, { recursive: true });
-  await copyFile(coiScript, join(publicDir, "coi-serviceworker.js"));
+  await copyCoiScript(resolve(root, "public/coi-serviceworker.js"));
   process.exit(0);
 }
 
@@ -60,6 +76,6 @@ browserWorker = replaceExactlyOnce(
   "the browser worker's Module configuration",
 );
 await writeFile(browserWorkerPath, browserWorker);
-await copyFile(coiScript, join(output, "coi-serviceworker.js"));
+await copyCoiScript(join(output, "coi-serviceworker.js"));
 
 console.log("Copied and patched LibreOffice runtime assets and COI service worker into dist.");

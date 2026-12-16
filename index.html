@@ -4,13 +4,17 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Batch convert XLSX workbooks to base64 PDFs in your browser." />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; manifest-src 'self'; media-src 'none'"
+    />
     <title>XLSX to PDF</title>
   </head>
   <body>
     <script src="%BASE_URL%coi-serviceworker.js"></script>
     <main>
       <h1>XLSX to PDF</h1>
-
       <label for="xlsx-base64">XLSX input (one base64 workbook per line)</label>
       <textarea id="xlsx-base64" rows="8" placeholder="Paste one or more XLSX base64 values, one per line"></textarea>
       <button id="convert-button" type="button">Queue pasted workbook(s)</button>
