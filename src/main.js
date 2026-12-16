@@ -8,10 +8,23 @@ const convertButton = document.querySelector("#convert-button");
 const downloadButton = document.querySelector("#download-button");
 const status = document.querySelector("#status");
 
+const BASE64_QUERY_PARAM = "base64";
 const CONVERSION_TIMEOUT_MS = 5 * 60 * 1000;
 let converter = null;
 let busy = false;
 let activeConversion = null;
+
+function updateBase64QueryParameter(value) {
+  const url = new URL(window.location.href);
+  if (value) {
+    url.searchParams.set(BASE64_QUERY_PARAM, value);
+  } else {
+    url.searchParams.delete(BASE64_QUERY_PARAM);
+  }
+  if (url.href !== window.location.href) {
+    window.history.replaceState(window.history.state, "", url);
+  }
+}
 
 function base64ToBytes(value) {
   const base64 = value.replace(/^data:[^,]*;base64,/i, "").replace(/\s/g, "");
@@ -185,6 +198,7 @@ fileInput.addEventListener("change", async () => {
 xlsxBase64Input.addEventListener("input", () => {
   pdfBase64Output.value = "";
   downloadButton.disabled = true;
+  updateBase64QueryParameter(xlsxBase64Input.value);
 });
 
 convertButton.addEventListener("click", () => {
@@ -248,3 +262,9 @@ Object.defineProperty(window, "busy", {
 window.addEventListener("beforeunload", () => {
   converter?.destroy();
 });
+
+const initialBase64 = new URLSearchParams(window.location.search).get(BASE64_QUERY_PARAM);
+if (initialBase64 !== null) {
+  xlsxBase64Input.value = initialBase64.replace(/ /g, "+");
+  convertXlsxToPdf(xlsxBase64Input.value).catch(() => {});
+}
