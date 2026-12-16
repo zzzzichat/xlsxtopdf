@@ -21,12 +21,18 @@ async function copyCoiScript(destination) {
   if (!policy) {
     throw new Error("Could not find the Content Security Policy in index.html.");
   }
+  const workerPolicy = replaceExactlyOnce(
+    policy,
+    "script-src 'self' 'wasm-unsafe-eval'",
+    "script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'",
+    "the worker script policy",
+  );
 
   let script = await readFile(coiScript, "utf8");
   script = replaceExactlyOnce(
     script,
     "const newHeaders = new Headers(response.headers);",
-    `const newHeaders = new Headers(response.headers);\n                    newHeaders.set("Content-Security-Policy", ${JSON.stringify(policy)});`,
+    `const newHeaders = new Headers(response.headers);\n                    const contentSecurityPolicy = r.destination === "worker" ? ${JSON.stringify(workerPolicy)} : ${JSON.stringify(policy)};\n                    newHeaders.set("Content-Security-Policy", contentSecurityPolicy);`,
     "the COI service worker response headers",
   );
   await mkdir(dirname(destination), { recursive: true });
